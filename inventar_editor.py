@@ -785,7 +785,7 @@ class MessageDialog:
         first = None
         for text, value, primary in reversed(buttons):
             b = tk.Button(line, text=text, font=(FONT, 11, "bold" if primary else "normal"),
-                          width=9, command=lambda v=value: self.close(v))
+                          width=max(9, len(text) + 2), command=lambda v=value: self.close(v))
             if primary:
                 b.configure(bg="#2e9e44", fg="white", activebackground="#25803a",
                             activeforeground="white")
@@ -2118,10 +2118,13 @@ class App:
         if sheet_has_data(wb, sheet):
             self.message(f"Eingetragen in „{sheet}“: {written}.")
             return True
-        msgbox.showwarning("Keine Daten vorhanden",
-                           f"Eingetragen: {written}\n\nIn {PRINT_CHECK_CELLS[sheet]} steht aber "
-                           "noch keine Zahl – es wird kein PDF erstellt.", parent=self.root)
-        return False
+        anyway = MessageDialog(
+            self.root, "Keine Daten vorhanden",
+            f"Eingetragen: {written}\n\nIn {PRINT_CHECK_CELLS[sheet]} steht aber noch keine Zahl.\n"
+            "Soll das PDF trotzdem gespeichert werden?",
+            [("PDF trotzdem speichern", True, True), ("Abbrechen", False, False)],
+            "warning").result
+        return bool(anyway)
 
     @excel_action
     def close_floor(self):
