@@ -449,7 +449,7 @@ def month_text(day):
 RECENT_ROOMS = 12              # so viele Zimmer der letzten PDFs werden angezeigt …
 RECENT_PER_ROW = 6             # … in 2 Reihen zu je 6
 MARKER_INTERVAL_MS = 1000      # Rahmen nachführen (schont Excel)
-POLL_INTERVAL_MS = 5000        # Liste, Bereich/Etage, Haken abgleichen
+POLL_INTERVAL_MS = 2000        # Liste, Bereich/Etage, Haken abgleichen
 PDF_FIRST_FOLDER = "E:\\"     # beim allerersten PDF; danach der zuletzt benutzte Ordner
 
 
