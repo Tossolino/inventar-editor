@@ -446,7 +446,10 @@ def month_text(day):
     return f"{MONTHS[day.month - 1]} {day.year % 100:02d}"
 
 
-RECENT_ROOMS = 5               # so viele Zimmer der letzten PDFs werden angezeigt
+RECENT_ROOMS = 12              # so viele Zimmer der letzten PDFs werden angezeigt …
+RECENT_PER_ROW = 6             # … in 2 Reihen zu je 6
+MARKER_INTERVAL_MS = 1000      # Rahmen nachführen (schont Excel)
+POLL_INTERVAL_MS = 5000        # Liste, Bereich/Etage, Haken abgleichen
 PDF_FIRST_FOLDER = "E:\\"     # beim allerersten PDF; danach der zuletzt benutzte Ordner
 
 
@@ -689,16 +692,6 @@ class RowMarker:
         if self.ok and self.shown is not None:
             self.shown = None
             self.win.withdraw()
-
-
-def redraw_window(hwnd):
-    """Excel-Fenster neu zeichnen lassen (Auswahl sofort sichtbar machen)."""
-    try:
-        import ctypes
-        # RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW
-        ctypes.windll.user32.RedrawWindow(hwnd, None, None, 0x1 | 0x80 | 0x100)
-    except Exception:
-        pass
 
 
 def foreground_window():
@@ -1090,6 +1083,7 @@ class App:
         self.last_restored = []
         self._defects_job = None
         self.repaired_books = set()
+        self.excel_hwnds = set()
         self._ctx = None         # (app, wb, ws) der zuletzt benutzten Liste
 
         self.build_ui()
@@ -1246,12 +1240,13 @@ class App:
         # Zimmer der letzten gespeicherten PDFs: neuestes links (direkt rechts vom
         # Trennstrich), ältere wandern nach rechts
         recent = tk.Frame(rows)
-        recent.grid(row=1, column=7, sticky="w", padx=(14, 28), pady=(5, 0))
+        recent.grid(row=1, column=7, sticky="w", padx=(14, 28), pady=(2, 0))
         self.recent_labels = []
-        for i in range(RECENT_ROOMS):
-            lb = tk.Label(recent, text="", font=(FONT, 11, "bold" if i == 0 else "normal"),
-                          fg="#1f3f6e" if i == 0 else "#666", width=5, anchor="w")
-            lb.pack(side="left")
+        for i in range(RECENT_ROOMS):         # neuestes oben links, dann nach rechts,
+            lb = tk.Label(recent, text="", font=(FONT, 9, "bold" if i == 0 else "normal"),
+                          fg="#1f3f6e" if i == 0 else "#666", width=5, anchor="w",
+                          padx=0, pady=0, bd=0)   # dann untere Reihe von links
+            lb.grid(row=i // RECENT_PER_ROW, column=i % RECENT_PER_ROW, sticky="w")
             self.recent_labels.append((lb, Tooltip(lb, "")))
         self.msg_full = ""
 
@@ -1633,10 +1628,7 @@ class App:
         pane = win.Panes(win.Panes.Count) if win.FreezePanes else win
         pane.ScrollRow = max(FIRST_ROW, row - 1)
         pane.ScrollColumn = 1
-        try:
-            redraw_window(win.Hwnd)
-        except Exception:
-            redraw_window(app.Hwnd)
+        self.remember_excel_windows(app, win)
 
     def locate(self, ws):
         if self.row and norm_id(ws.Cells(self.row, 1).Value2) == self.id_norm:
@@ -2298,10 +2290,31 @@ class App:
         name = "Bereich" if cell == AREA_CELL else "Etage"
         self.message(f"{name} → {REF_SHEET}!{cell} = „{text}“")
 
+    def remember_excel_windows(self, app, win=None):
+        """Fenster-Kennungen von Excel merken – damit lässt sich ohne Excel-Anfrage
+        prüfen, ob Excel gerade vorne ist."""
+        try:
+            self.excel_hwnds = {app.Hwnd}
+            if win is not None:
+                self.excel_hwnds.add(win.Hwnd)
+        except Exception:
+            pass
+
+    def app_minimized(self):
+        try:
+            return self.root.state() == "iconic"
+        except tk.TclError:
+            return False
+
     def row_rect(self):
-        """Bildschirmpositionen (Rahmen A–C, Fläche A–S), wenn die Zeile in Excel sichtbar ist."""
-        if self.row is None or self._ctx is None:
+        """Bildschirmposition des Rahmens A–C, wenn die Zeile in Excel sichtbar ist."""
+        if self.row is None or self._ctx is None or self.app_minimized():
             return None
+        # Erst ohne Excel zu fragen prüfen, ob Excel oder die App vorne ist
+        fg = foreground_window()
+        if fg is not None and self.excel_hwnds:
+            if fg not in self.excel_hwnds | {int(self.root.wm_frame(), 16)}:
+                return None
         app, wb, ws = self._ctx
         if app.ActiveWorkbook is None or app.ActiveWorkbook.Name != wb.Name:
             return None
@@ -2310,15 +2323,8 @@ class App:
         win = app.ActiveWindow
         if win.WindowState == -4140:          # minimiert
             return None
-        fg = foreground_window()
-        if fg is not None:
-            allowed = {int(self.root.wm_frame(), 16), app.Hwnd}
-            try:
-                allowed.add(win.Hwnd)
-            except Exception:
-                pass
-            if fg not in allowed:
-                return None
+        if not self.excel_hwnds:
+            self.remember_excel_windows(app, win)
         pane = win.Panes(win.Panes.Count) if win.FreezePanes else win.ActivePane
         visible = pane.VisibleRange
         first = visible.Row
@@ -2348,10 +2354,13 @@ class App:
                 self.marker.show(*rects[0])
             else:
                 self.marker.hide()
-        self.root.after(250, self.track_marker)
+        self.root.after(MARKER_INTERVAL_MS, self.track_marker)
 
     def poll(self):
         """Listenauswahl, Bereich und Etage regelmäßig aktualisieren (nur lesend)."""
+        if self.app_minimized():
+            self.root.after(POLL_INTERVAL_MS, self.poll)
+            return
         try:
             app, wb, ws = self.get_book()
             self.update_header_info(wb, ws)
@@ -2372,7 +2381,7 @@ class App:
             self.selected_book = None
         except Exception:
             pass   # Excel beschäftigt – beim nächsten Mal wieder versuchen
-        self.root.after(2000, self.poll)
+        self.root.after(POLL_INTERVAL_MS, self.poll)
 
     # ---------------------------------------------------------------- Updates
     def check_updates(self, silent):
