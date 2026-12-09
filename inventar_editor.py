@@ -455,6 +455,8 @@ PDF_FIRST_FOLDER = "E:\\"     # beim allerersten PDF; danach der zuletzt benutzt
 
 # Vor dem PDF prüfen: steht hier eine Zahl (und keine Fehlermeldung wie #NV)?
 PRINT_CHECK_CELLS = {"PRO Pflegebett": "H1"}     # H1:H2 ist verbunden -> Wert in H1
+# Vor dem PDF immer abfragen: (Bezeichnung, Zelle) – vorausgefüllt mit dem aktuellen Wert
+PRE_PRINT_FIELDS = {"PRO Med.-Produkte": [("Iga", "D2"), ("Idiff", "E2"), ("Leistung", "F2")]}
 # Fehlen dort Daten, werden diese Werte abgefragt: (Bezeichnung, Zelle)
 MISSING_DATA_FIELDS = {"PRO Pflegebett": [("Iga", "E2"), ("Idiff", "F2"), ("W", "G2")]}
 
@@ -825,7 +827,8 @@ class msgbox:
 class DataEntryDialog:
     """Mehrere Werte abfragen (mit Logo). result: {Bezeichnung: Text} oder None."""
 
-    def __init__(self, parent, title, text, fields, current):
+    def __init__(self, parent, title, text, fields, current, ok_text="OK",
+                 title_color="#9a5b00"):
         self.result = None
         top = self.top = tk.Toplevel(parent)
         top.title(title)
@@ -837,7 +840,7 @@ class DataEntryDialog:
         head = tk.Frame(body)
         head.pack(fill="x")
         tk.Label(head, image=dialog_logo(top)).pack(side="left", padx=(0, 18))
-        tk.Label(head, text=title, font=(FONT, 16, "bold"), fg="#9a5b00").pack(side="left")
+        tk.Label(head, text=title, font=(FONT, 16, "bold"), fg=title_color).pack(side="left")
         tk.Label(body, text=text, font=(FONT, 11), anchor="w").pack(fill="x", pady=(12, 8))
         grid = tk.Frame(body)
         grid.pack(fill="x")
@@ -853,7 +856,8 @@ class DataEntryDialog:
         buttons.pack(fill="x", pady=(16, 0))
         tk.Button(buttons, text="Abbrechen", font=(FONT, 11), width=9,
                   command=self.cancel).pack(side="right")
-        tk.Button(buttons, text="OK", font=(FONT, 11, "bold"), width=9, bg="#2e9e44",
+        tk.Button(buttons, text=ok_text, font=(FONT, 11, "bold"), width=max(9, len(ok_text) + 2),
+                  bg="#2e9e44",
                   fg="white", activebackground="#25803a", activeforeground="white",
                   command=self.ok).pack(side="right", padx=(0, 8))
         top.bind("<Return>", lambda e: self.ok())
@@ -874,6 +878,59 @@ class DataEntryDialog:
     def cancel(self):
         self.result = None
         self.top.destroy()
+
+
+class ProgressDialog:
+    """Fortschrittsbalken; am Ende Meldung „abgeschlossen“ mit OK."""
+
+    def __init__(self, parent, title, total):
+        self.total = max(1, total)
+        top = self.top = tk.Toplevel(parent)
+        top.title(title)
+        top.transient(parent)
+        top.attributes("-topmost", True)
+        top.resizable(False, False)
+        top.protocol("WM_DELETE_WINDOW", lambda: None)     # während der Arbeit nicht schließen
+        body = tk.Frame(top, padx=26, pady=20)
+        body.pack(fill="both", expand=True)
+        head = tk.Frame(body)
+        head.pack(fill="x")
+        tk.Label(head, image=dialog_logo(top)).pack(side="left", padx=(0, 18))
+        self.title_label = tk.Label(head, text=title, font=(FONT, 16, "bold"), fg="#1f3f6e")
+        self.title_label.pack(side="left")
+        self.bar = ttk.Progressbar(body, length=420, maximum=self.total, mode="determinate")
+        self.bar.pack(fill="x", pady=(18, 6))
+        self.text = tk.Label(body, text="", font=(FONT, 11), anchor="w", justify="left")
+        self.text.pack(fill="x")
+        self.buttons = tk.Frame(body)
+        self.buttons.pack(fill="x", pady=(14, 0))
+        place_above(top, parent)
+        top.grab_set()
+        top.update()
+
+    def step(self, done, text):
+        self.bar["value"] = done
+        self.text.configure(text=text)
+        self.top.update()
+
+    def finish(self, title, text):
+        """Abschlussmeldung zeigen und warten, bis OK gedrückt wird."""
+        self.bar["value"] = self.total
+        self.title_label.configure(text=title, fg="#2e9e44")
+        self.text.configure(text=text)
+        ok = tk.Button(self.buttons, text="OK", font=(FONT, 11, "bold"), width=9, bg="#2e9e44",
+                       fg="white", activebackground="#25803a", activeforeground="white",
+                       command=self.top.destroy)
+        ok.pack(side="right")
+        self.top.protocol("WM_DELETE_WINDOW", self.top.destroy)
+        for key in ("<Return>", "<KP_Enter>", "<Escape>"):
+            self.top.bind(key, lambda e: self.top.destroy())
+        ok.focus_set()
+        self.top.wait_window(self.top)
+
+    def close(self):
+        if self.top.winfo_exists():
+            self.top.destroy()
 
 
 class ConfirmDialog:
@@ -2047,6 +2104,9 @@ class App:
         app, wb, ws = self.get_book()
         if self.row is None:
             raise ExcelError("Bitte zuerst eine Inventarnummer eingeben.")
+        if sheet in PRE_PRINT_FIELDS and not self.ask_pre_print(wb, sheet):
+            self.message("PDF nicht erstellt (abgebrochen).")
+            return self.focus_id()
         committed = False
         if self.pending or self.changed_cols():
             if not self.do_commit(reset_options=False):
@@ -2084,10 +2144,33 @@ class App:
                         os.path.basename(path))
         if sheet == BED_SHEET:
             self.set_print_state(True)
+        if sheet in PRE_PRINT_FIELDS and self.sheet_var.get() == sheet:
+            ws.Activate()                       # Kachel wieder abschalten, zurück zur Liste
+            self.sheet_var.set("")
+            if self.row is not None:
+                self.show_row(app, wb, ws, self.locate(ws))
         self.reset_options(wb)
         done = "übernommen, " if committed else ""
         self.message(f"Inv.-Nr. {self.id_label} {done}gespeichert: {os.path.basename(path)}")
         return self.focus_id()
+
+    def ask_pre_print(self, wb, sheet):
+        """Messwerte vor dem PDF abfragen und in das Protokollblatt eintragen."""
+        target = wb.Worksheets(sheet)
+        fields = PRE_PRINT_FIELDS[sheet]
+        current = {}
+        for label, cell in fields:
+            text = target.Range(cell).Text
+            current[label] = "" if text is None else str(text)
+        values = DataEntryDialog(self.root, sheet.replace("PRO ", ""),
+                                 f"Werte für „{sheet}“ eintragen:", fields, current,
+                                 ok_text="Jetzt drucken", title_color="#1f3f6e").result
+        if values is None:
+            return False
+        for label, cell in fields:
+            if values[label] != current[label]:
+                write_cell(target, cell[0], int(cell[1:]), values[label])
+        return True
 
     def ask_missing_data(self, wb, sheet):
         """Fehlende Messwerte abfragen und eintragen.
@@ -2171,12 +2254,14 @@ class App:
                   (CHECK_DATE_COL, to_serial(check), True),
                   (INTERVAL_COL, INTERVAL_TEXT, False),
                   (NEXT_DATE_COL, to_serial(next_check), True)]
+        progress = ProgressDialog(self.root, "Etage abschließen", len(rows))
         try:
             app.ScreenUpdating = False
         except pywintypes.com_error:
             pass
         try:
-            for row in rows:
+            for n, row in enumerate(rows, start=1):
+                progress.step(n - 1, f"Zeile {n} von {len(rows)} wird eingetragen …")
                 for col, value, is_date in values:
                     rng = ws.Range(f"{col}{row}")
                     saved = snapshot(rng)
@@ -2194,7 +2279,11 @@ class App:
                             rng.VerticalAlignment = XL_CENTER
                         except pywintypes.com_error:
                             pass
+            progress.step(len(rows), "Datumsformate werden geprüft …")
             repaired = repair_date_formats(ws, last, date_fmt, undo)
+        except Exception:
+            progress.close()
+            raise
         finally:
             try:
                 app.ScreenUpdating = True
@@ -2205,8 +2294,13 @@ class App:
         self.update_undo_button()
         self.clear_loaded()
         fixed = f" ({repaired} Datumsformat(e) repariert)" if repaired else ""
-        self.message(f"Etage abgeschlossen: {len(rows)} Zeile(n) – Etage {show(floor)}, "
-                     f"Bereich {show(area)}, {month_text(check)} / {month_text(next_check)}{fixed}.")
+        summary = (f"Etage abgeschlossen: {len(rows)} Zeile(n) – Etage {show(floor)}, "
+                   f"Bereich {show(area)}, {month_text(check)} / {month_text(next_check)}{fixed}.")
+        self.message(summary)
+        progress.finish("Abgeschlossen",
+                        f"{len(rows)} Zeile(n) eingetragen.\n"
+                        f"Etage {show(floor)} · Bereich {show(area)} · "
+                        f"{month_text(check)} → {month_text(next_check)}{fixed}")
         return self.focus_id()
 
     def reset_options(self, wb):
