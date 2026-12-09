@@ -163,6 +163,15 @@ def all_cols():
     return [chr(c) for c in range(ord("A"), ord(LAST_COL) + 1)]
 
 
+def display_value(value):
+    """Wert zum Anzeigen: Groß-/Kleinschreibung bleibt, 3.0 wird zu 3."""
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return "–"
+    if isinstance(value, float) and value.is_integer():
+        return str(int(value))
+    return str(value).strip()
+
+
 def norm_id(value):
     """Vergleichbare Textform einer Inventarnummer (16, 16.0 und "16" sind gleich)."""
     if value is None:
@@ -2232,7 +2241,7 @@ class App:
             self.message(f"Keine Zeile mit „{DONE_MARK}“ in Spalte {DONE_COL} gefunden.", error=True)
             return self.focus_id()
 
-        show = lambda v: norm_id(v) or "–"
+        show = display_value            # Text wie eingetragen (z.B. "Grün", nicht "grün")
         if not ConfirmDialog(
                 self.root, "Etage abschließen",
                 f"{len(rows)} Zeile(n) mit „{DONE_MARK}“ in Spalte {DONE_COL}",
