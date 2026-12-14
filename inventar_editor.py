@@ -92,8 +92,9 @@ MAINT_NOTES_FIRST_COL = "T"    # T–X werden einzeln umrahmt
 LIST_PRINT_TOP = "$A$3"        # Druckbereich der Liste beginnt immer hier (Zeile 3)
 LIST_PRINT_ROWS_UNHIDE = "3:5"  # diese Zeilen (Gliederung) werden vor dem Druck eingeblendet
 # Nach „MB“ gemeinsam auswählen (z.B. um sie zusammen zu drucken)
-MB_SELECT_SHEETS = ["Deckblatt", "Auswertung", "DB akt.Med.", "DB Wartung",
-                    "Wartungsprotokoll", "Deklaration", "Anhänge", "DB Prüfberichte"]
+MB_SELECT_SHEETS = ["Deckblatt", "Auswertung", "DB akt.Med.", "akt. Med.-Produkte",
+                    "DB Wartung", "Wartungsprotokoll", "Deklaration", "Anhänge",
+                    "DB Prüfberichte"]
 FLOOR_TARGET_COL = "I"         # Etage  (aus C2)
 AREA_TARGET_COL = "K"          # Wohnbereich (aus B2)
 CHECK_DATE_COL = "L"           # letzte STK  = Prüfdatum
