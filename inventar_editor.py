@@ -88,6 +88,8 @@ MAINT_FIRST_ROW = 5
 MAINT_DATA_LAST_COL = "S"      # A–S werden aus der Liste übernommen
 MAINT_LAST_COL = "X"           # T–X: geplante/durchgeführte Maßnahmen (von Hand)
 DEFECT_CLASS_COL = "R"
+MAINT_NOTES_FIRST_COL = "T"    # T–X werden einzeln umrahmt
+LIST_PRINT_TOP = "$A$3"        # Druckbereich der Liste beginnt hier (wie in der Vorlage)
 FLOOR_TARGET_COL = "I"         # Etage  (aus C2)
 AREA_TARGET_COL = "K"          # Wohnbereich (aus B2)
 CHECK_DATE_COL = "L"           # letzte STK  = Prüfdatum
@@ -473,6 +475,49 @@ def extend_conditional_formats(app, source_ws, maint, last_row):
         app.CutCopyMode = False
     except pywintypes.com_error:
         pass
+
+
+def box_cells(rng):
+    """Jede Zelle des Bereichs mit dünner Linie einzeln umrahmen."""
+    for edge in (7, 8, 9, 10, 11, 12):     # links, oben, unten, rechts, innen senkrecht/waagerecht
+        try:
+            border = rng.Borders(edge)
+            border.LineStyle = 1               # durchgezogen
+            border.Weight = 2                  # dünn
+        except pywintypes.com_error:
+            continue
+
+
+def filter_list_by_year(ws, last, year):
+    """Liste filtern: nur Zeilen mit letzter STK (L) im angegebenen Jahr.
+    Alle anderen Filter werden aufgehoben, der Druckbereich endet an der letzten
+    angezeigten Zeile. Liefert einen kurzen Text für die Abschlussmeldung."""
+    first = to_serial(datetime.date(year, 1, 1))
+    final = to_serial(datetime.date(year, 12, 31))
+    try:
+        ws.AutoFilterMode = False              # alle bisherigen Filter aufheben
+    except pywintypes.com_error:
+        pass
+    area = ws.Range(f"A{HEADER_ROW}:{LAST_COL}{last}")
+    # Datumswerte als Zahl vergleichen – unabhängig von der Sprache von Excel
+    area.AutoFilter(col_index(CHECK_DATE_COL), f">={int(first)}", 1, f"<={int(final)}")
+    last_visible = None
+    try:
+        visible = ws.Range(f"A{FIRST_ROW}:A{last}").SpecialCells(12)   # nur sichtbare Zellen
+        for i in range(1, visible.Areas.Count + 1):
+            a = visible.Areas(i)
+            end = a.Row + a.Rows.Count - 1
+            last_visible = end if last_visible is None else max(last_visible, end)
+    except pywintypes.com_error:
+        last_visible = None                    # keine Zeile sichtbar
+    end = last_visible or HEADER_ROW
+    try:
+        ws.PageSetup.PrintArea = f"{LIST_PRINT_TOP}:${LAST_COL}${end}"
+    except pywintypes.com_error:
+        pass
+    if last_visible is None:
+        return f"„{REF_SHEET}“: keine Zeile mit letzter STK in {year}."
+    return f"„{REF_SHEET}“ gefiltert auf {year}, Druckbereich bis Zeile {end}."
 
 
 def add_year(day):
@@ -1490,7 +1535,8 @@ class App:
     def message(self, text, error=False):
         """Hinweise stehen in der Titelleiste; Fehler erscheinen als Fenster mit Logo."""
         self.msg_full = text
-        self.root.title(f"Inventar-Editor {VERSION} – {text}" if text
+        flat = " ".join(str(text).split())        # Titelleiste: einzeilig
+        self.root.title(f"Inventar-Editor {VERSION} – {flat}" if text
                         else f"Inventar-Editor {VERSION}")
         if error:
             self.root.bell()
@@ -2338,7 +2384,7 @@ class App:
                 "range": f"A{MAINT_FIRST_ROW}:{MAINT_LAST_COL}{MAINT_FIRST_ROW + max(n_old, 1) - 1}",
                 "values": old_values}
         end = max(MAINT_FIRST_ROW + n_new - 1, MAINT_FIRST_ROW)
-        progress = ProgressDialog(self.root, "Mängel ins Wartungsprotokoll", n_new + 3)
+        progress = ProgressDialog(self.root, "Mängel ins Wartungsprotokoll", n_new + 4)
         try:
             app.ScreenUpdating = False
         except pywintypes.com_error:
@@ -2356,12 +2402,17 @@ class App:
             if n_old > n_new:          # übrige alte Zeilen leeren
                 progress.step(n_new + 1, "Übrige alte Zeilen werden geleert …")
                 maint.Range(f"A{MAINT_FIRST_ROW + n_new}:{MAINT_LAST_COL}{old_last}").ClearContents()
-            progress.step(n_new + 2, "Bedingte Formatierung wird übernommen …")
+            progress.step(n_new + 2, "Bedingte Formatierung und Rahmen werden übernommen …")
             extend_conditional_formats(app, ws, maint, end)
+            if n_new:                  # T–X: jede Zelle einzeln umrahmt
+                box_cells(maint.Range(f"{MAINT_NOTES_FIRST_COL}{MAINT_FIRST_ROW}:"
+                                      f"{MAINT_LAST_COL}{end}"))
             try:                       # Druckbereich an die Anzahl der Zeilen anpassen
                 maint.PageSetup.PrintArea = f"$A$1:${MAINT_LAST_COL}${end}"
             except pywintypes.com_error:
                 pass
+            progress.step(n_new + 3, f"„{REF_SHEET}“ wird auf {check.year} gefiltert …")
+            list_info = filter_list_by_year(ws, last, check.year)
         except Exception:
             progress.close()
             raise
@@ -2375,7 +2426,8 @@ class App:
         self.update_undo_button()
         cleared = n_old - n_new if n_old > n_new else 0
         text = (f"{n_new} Gerät(e) ins „{MAINT_SHEET}“ übernommen"
-                + (f", {cleared} alte Zeile(n) geleert" if cleared else "") + ".")
+                + (f", {cleared} alte Zeile(n) geleert" if cleared else "") + ".\n"
+                + list_info)
         self.message(text)
         progress.finish("Abgeschlossen", text)
         return self.focus_id()
