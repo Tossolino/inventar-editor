@@ -82,6 +82,12 @@ BED_OPTIONS = [
 OPTION_ON = "Ja"
 # "Etage abschließen": alle Zeilen mit "x" in L ausfüllen
 COVER_SHEET, COVER_DATE_CELL = "Deckblatt", "F23"   # Prüfdatum
+# "MB": Geräte mit Mängeln ins Wartungsprotokoll (gleiche Spalten A–S wie die Liste)
+MAINT_SHEET = "Wartungsprotokoll"
+MAINT_FIRST_ROW = 5
+MAINT_DATA_LAST_COL = "S"      # A–S werden aus der Liste übernommen
+MAINT_LAST_COL = "X"           # T–X: geplante/durchgeführte Maßnahmen (von Hand)
+DEFECT_CLASS_COL = "R"
 FLOOR_TARGET_COL = "I"         # Etage  (aus C2)
 AREA_TARGET_COL = "K"          # Wohnbereich (aus B2)
 CHECK_DATE_COL = "L"           # letzte STK  = Prüfdatum
@@ -1230,9 +1236,16 @@ class App:
         for cell, entry in self.header_cells.items():
             for key in ("<Return>", "<KP_Enter>", "<FocusOut>"):
                 entry.bind(key, lambda e, c=cell: self.write_header_cell(c))
-        tk.Button(rows, text="Etage abschließen", font=(FONT, 9, "bold"), relief="raised", bd=1,
-                  padx=8, pady=1, cursor="hand2",
-                  command=self.close_floor).grid(row=1, column=3, sticky="w", pady=(5, 0))
+        floor_btns = tk.Frame(rows)
+        floor_btns.grid(row=1, column=3, sticky="w", pady=(5, 0))
+        tk.Button(floor_btns, text="Etage abschließen", font=(FONT, 9, "bold"), relief="raised",
+                  bd=1, padx=8, pady=1, cursor="hand2",
+                  command=self.close_floor).pack(side="left")
+        mb = tk.Button(floor_btns, text="MB", font=(FONT, 9, "bold"), relief="raised", bd=1,
+                       padx=8, pady=1, cursor="hand2", command=self.defects_report)
+        mb.pack(side="left", padx=(6, 0))
+        Tooltip(mb, f"Geräte mit Mängeln (aktuelles Prüfdatum, R ausgefüllt) "
+                    f"ins „{MAINT_SHEET}“ übernehmen")
 
         # Knopfgruppe direkt rechts neben dem Nummernfeld (gleiche Zeile wie id_box)
         actions = tk.Frame(id_box)
@@ -1915,6 +1928,19 @@ class App:
             self.message("Nichts zum Rückgängigmachen.")
             return
         u = self.undo_stack[-1]
+        if u.get("kind") == "block":
+            if not msgbox.askyesno("Rückgängig", f"„{u['label']}“ rückgängig machen?",
+                                   parent=self.root):
+                return
+            app, wb, ws = self.get_book()
+            target = wb.Worksheets(u["sheet"])
+            target.Range(u["clear"]).ClearContents()
+            if u["values"]:
+                target.Range(u["range"]).Value2 = u["values"]
+            self.undo_stack.pop()
+            self.update_undo_button()
+            self.message(f"„{u['label']}“ rückgängig gemacht.")
+            return self.focus_id()
         if u.get("kind") == "bulk":
             if not msgbox.askyesno(
                     "Rückgängig", f"„{u['label']}“ rückgängig machen?\n"
@@ -2209,6 +2235,112 @@ class App:
             [("PDF trotzdem speichern", True, True), ("Abbrechen", False, False)],
             "warning").result
         return bool(anyway)
+
+    @excel_action
+    def defects_report(self):
+        """MB: alle Zeilen mit aktuellem Prüfdatum (L) und Mängelklasse (R) nach
+        Inventarnummer sortiert ab Zeile 5 ins Wartungsprotokoll schreiben."""
+        app, wb, ws = self.get_book()
+        check = excel_date(wb.Worksheets(COVER_SHEET).Range(COVER_DATE_CELL).Value2)
+        if check is None:
+            raise ExcelError(f"Kein gültiges Datum in „{COVER_SHEET}“ {COVER_DATE_CELL}.")
+        serial = to_serial(check)
+        try:
+            maint = wb.Worksheets(MAINT_SHEET)
+        except pywintypes.com_error:
+            raise ExcelError(f"Tabellenblatt „{MAINT_SHEET}“ nicht gefunden.")
+
+        # 1. passende Zeilen aus der Liste holen (ein Zugriff für den ganzen Block)
+        last = ws.Cells(ws.Rows.Count, 1).End(XL_UP).Row
+        if last < FIRST_ROW:
+            raise ExcelError("Die Liste enthält keine Geräte.")
+        block = ws.Range(f"A{FIRST_ROW}:{MAINT_DATA_LAST_COL}{last}").Value2
+        i_date = col_index(CHECK_DATE_COL) - 1
+        i_class = col_index(DEFECT_CLASS_COL) - 1
+        picked = []
+        for line in block:
+            if line[0] in (None, ""):
+                continue
+            date = line[i_date]
+            if not (is_number(date) and int(date) == int(serial)):
+                continue
+            if line[i_class] in (None, "") or str(line[i_class]).strip() == "":
+                continue
+            picked.append(tuple(line))
+
+        def sort_key(line):
+            v = line[0]
+            return (0, float(v), "") if is_number(v) else (1, 0.0, norm_id(v))
+        picked.sort(key=sort_key)
+
+        # 2. bisherigen Inhalt des Wartungsprotokolls lesen (für T–X und Rückgängig)
+        old_last = max(maint.Cells(maint.Rows.Count, 1).End(XL_UP).Row, MAINT_FIRST_ROW - 1)
+        n_old = old_last - MAINT_FIRST_ROW + 1
+        old_values = ()
+        if n_old > 0:
+            old_values = maint.Range(f"A{MAINT_FIRST_ROW}:{MAINT_LAST_COL}{old_last}").Value2
+            if not isinstance(old_values[0], tuple):
+                old_values = (old_values,)
+        n_new = len(picked)
+        if not ConfirmDialog(
+                self.root, "Mängel ins Wartungsprotokoll",
+                f"{n_new} Gerät(e) mit Mängelklasse und Prüfdatum {month_text(check)}",
+                [("Ziel", f"„{MAINT_SHEET}“ ab Zeile {MAINT_FIRST_ROW}"),
+                 ("Sortiert nach", "Inventarnummer"),
+                 ("Bisher eingetragen", f"{max(n_old, 0)} Zeile(n)"),
+                 ("Danach", f"{n_new} Zeile(n)")],
+                "Jetzt übernehmen?").result:
+            return
+
+        # Maßnahmen T–X bleiben beim selben Gerät erhalten
+        n_data = col_index(MAINT_DATA_LAST_COL)
+        extra = {}
+        for line in old_values:
+            if line[0] not in (None, ""):
+                extra[norm_id(line[0])] = tuple(line[n_data:])
+        width = col_index(MAINT_LAST_COL) - n_data
+        rows_out = [line + extra.get(norm_id(line[0]), (None,) * width) for line in picked]
+
+        # 3. schreiben: neue Zeilen bekommen bei Bedarf das Format der ersten Zeile
+        undo_rows = max(n_old, n_new, 1)
+        undo = {"kind": "block", "label": f"Wartungsprotokoll ({n_new} Geräte)",
+                "sheet": MAINT_SHEET,
+                "clear": f"A{MAINT_FIRST_ROW}:{MAINT_LAST_COL}{MAINT_FIRST_ROW + undo_rows - 1}",
+                "range": f"A{MAINT_FIRST_ROW}:{MAINT_LAST_COL}{MAINT_FIRST_ROW + max(n_old, 1) - 1}",
+                "values": old_values}
+        try:
+            app.ScreenUpdating = False
+        except pywintypes.com_error:
+            pass
+        try:
+            formatted = max(old_last, maint.UsedRange.Row + maint.UsedRange.Rows.Count - 1)
+            for r in range(formatted + 1, MAINT_FIRST_ROW + n_new):
+                maint.Range(f"A{MAINT_FIRST_ROW}:{MAINT_LAST_COL}{MAINT_FIRST_ROW}").Copy(
+                    maint.Range(f"A{r}:{MAINT_LAST_COL}{r}"))
+            if n_new:
+                maint.Range(f"A{MAINT_FIRST_ROW}:{MAINT_LAST_COL}"
+                            f"{MAINT_FIRST_ROW + n_new - 1}").Value2 = tuple(rows_out)
+            if n_old > n_new:          # übrige alte Zeilen leeren
+                maint.Range(f"A{MAINT_FIRST_ROW + n_new}:{MAINT_LAST_COL}{old_last}").ClearContents()
+            try:                       # Druckbereich an die Anzahl der Zeilen anpassen
+                end = max(MAINT_FIRST_ROW + n_new - 1, MAINT_FIRST_ROW)
+                maint.PageSetup.PrintArea = f"$A$1:${MAINT_LAST_COL}${end}"
+            except pywintypes.com_error:
+                pass
+        finally:
+            try:
+                app.ScreenUpdating = True
+            except pywintypes.com_error:
+                pass
+        self.undo_stack.append(undo)
+        del self.undo_stack[:-50]
+        self.update_undo_button()
+        cleared = n_old - n_new if n_old > n_new else 0
+        text = (f"{n_new} Gerät(e) ins „{MAINT_SHEET}“ übernommen"
+                + (f", {cleared} alte Zeile(n) geleert" if cleared else "") + ".")
+        self.message(text)
+        msgbox.showinfo("Wartungsprotokoll", text, parent=self.root)
+        return self.focus_id()
 
     @excel_action
     def close_floor(self):
