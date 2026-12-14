@@ -446,6 +446,35 @@ def repair_date_formats(ws, last, date_fmt, undo):
     return repaired
 
 
+def extend_conditional_formats(app, source_ws, maint, last_row):
+    """Bedingte Formatierung (Farben nach Mängelklasse) für alle Zeilen ab Zeile 5
+    bis last_row gültig machen. Vorhandene Regeln des Wartungsprotokolls werden
+    erweitert; gibt es keine, werden sie von der Liste übernommen."""
+    first = MAINT_FIRST_ROW
+    target = f"A{first}:{MAINT_DATA_LAST_COL}{last_row}"
+    try:
+        conditions = maint.Range(f"A{first}").FormatConditions
+        count = conditions.Count
+    except pywintypes.com_error:
+        count = 0
+    if count:
+        for i in range(1, count + 1):
+            try:
+                fc = conditions.Item(i)
+                applies = fc.AppliesTo
+                end = max(last_row, applies.Row + applies.Rows.Count - 1)
+                fc.ModifyAppliesToRange(maint.Range(f"A{first}:{MAINT_DATA_LAST_COL}{end}"))
+            except pywintypes.com_error:
+                continue
+        return
+    try:                                   # keine Regeln vorhanden: von der Liste kopieren
+        source_ws.Range(f"A{FIRST_ROW}:{MAINT_DATA_LAST_COL}{FIRST_ROW}").Copy()
+        maint.Range(target).PasteSpecial(-4122)            # nur Formate
+        app.CutCopyMode = False
+    except pywintypes.com_error:
+        pass
+
+
 def add_year(day):
     try:
         return day.replace(year=day.year + 1)
@@ -2308,25 +2337,34 @@ class App:
                 "clear": f"A{MAINT_FIRST_ROW}:{MAINT_LAST_COL}{MAINT_FIRST_ROW + undo_rows - 1}",
                 "range": f"A{MAINT_FIRST_ROW}:{MAINT_LAST_COL}{MAINT_FIRST_ROW + max(n_old, 1) - 1}",
                 "values": old_values}
+        end = max(MAINT_FIRST_ROW + n_new - 1, MAINT_FIRST_ROW)
+        progress = ProgressDialog(self.root, "Mängel ins Wartungsprotokoll", n_new + 3)
         try:
             app.ScreenUpdating = False
         except pywintypes.com_error:
             pass
         try:
+            progress.step(0, "Zeilen werden vorbereitet …")
             formatted = max(old_last, maint.UsedRange.Row + maint.UsedRange.Rows.Count - 1)
-            for r in range(formatted + 1, MAINT_FIRST_ROW + n_new):
+            if MAINT_FIRST_ROW + n_new - 1 > formatted:     # neue Zeilen: Format von Zeile 5
                 maint.Range(f"A{MAINT_FIRST_ROW}:{MAINT_LAST_COL}{MAINT_FIRST_ROW}").Copy(
-                    maint.Range(f"A{r}:{MAINT_LAST_COL}{r}"))
-            if n_new:
-                maint.Range(f"A{MAINT_FIRST_ROW}:{MAINT_LAST_COL}"
-                            f"{MAINT_FIRST_ROW + n_new - 1}").Value2 = tuple(rows_out)
+                    maint.Range(f"A{formatted + 1}:{MAINT_LAST_COL}{end}"))
+            for n, values in enumerate(rows_out, start=1):
+                progress.step(n, f"Gerät {n} von {n_new} wird eingetragen …")
+                r = MAINT_FIRST_ROW + n - 1
+                maint.Range(f"A{r}:{MAINT_LAST_COL}{r}").Value2 = (values,)
             if n_old > n_new:          # übrige alte Zeilen leeren
+                progress.step(n_new + 1, "Übrige alte Zeilen werden geleert …")
                 maint.Range(f"A{MAINT_FIRST_ROW + n_new}:{MAINT_LAST_COL}{old_last}").ClearContents()
+            progress.step(n_new + 2, "Bedingte Formatierung wird übernommen …")
+            extend_conditional_formats(app, ws, maint, end)
             try:                       # Druckbereich an die Anzahl der Zeilen anpassen
-                end = max(MAINT_FIRST_ROW + n_new - 1, MAINT_FIRST_ROW)
                 maint.PageSetup.PrintArea = f"$A$1:${MAINT_LAST_COL}${end}"
             except pywintypes.com_error:
                 pass
+        except Exception:
+            progress.close()
+            raise
         finally:
             try:
                 app.ScreenUpdating = True
@@ -2339,7 +2377,7 @@ class App:
         text = (f"{n_new} Gerät(e) ins „{MAINT_SHEET}“ übernommen"
                 + (f", {cleared} alte Zeile(n) geleert" if cleared else "") + ".")
         self.message(text)
-        msgbox.showinfo("Wartungsprotokoll", text, parent=self.root)
+        progress.finish("Abgeschlossen", text)
         return self.focus_id()
 
     @excel_action
