@@ -89,7 +89,11 @@ MAINT_DATA_LAST_COL = "S"      # A–S werden aus der Liste übernommen
 MAINT_LAST_COL = "X"           # T–X: geplante/durchgeführte Maßnahmen (von Hand)
 DEFECT_CLASS_COL = "R"
 MAINT_NOTES_FIRST_COL = "T"    # T–X werden einzeln umrahmt
-LIST_PRINT_TOP = "$A$3"        # Druckbereich der Liste beginnt hier (wie in der Vorlage)
+LIST_PRINT_TOP = "$A$3"        # Druckbereich der Liste beginnt immer hier (Zeile 3)
+LIST_PRINT_ROWS_UNHIDE = "3:5"  # diese Zeilen (Gliederung) werden vor dem Druck eingeblendet
+# Nach „MB“ gemeinsam auswählen (z.B. um sie zusammen zu drucken)
+MB_SELECT_SHEETS = ["Deckblatt", "Auswertung", "DB akt.Med.", "DB Wartung",
+                    "Wartungsprotokoll", "Deklaration", "Anhänge", "DB Prüfberichte"]
 FLOOR_TARGET_COL = "I"         # Etage  (aus C2)
 AREA_TARGET_COL = "K"          # Wohnbereich (aus B2)
 CHECK_DATE_COL = "L"           # letzte STK  = Prüfdatum
@@ -496,6 +500,10 @@ def filter_list_by_year(ws, last, year):
     final = to_serial(datetime.date(year, 12, 31))
     try:
         ws.AutoFilterMode = False              # alle bisherigen Filter aufheben
+    except pywintypes.com_error:
+        pass
+    try:                                       # per Gliederung ausgeblendete Kopfzeilen 3–5
+        ws.Rows(LIST_PRINT_ROWS_UNHIDE).Hidden = False   # wieder einblenden
     except pywintypes.com_error:
         pass
     area = ws.Range(f"A{HEADER_ROW}:{LAST_COL}{last}")
@@ -2428,9 +2436,33 @@ class App:
         text = (f"{n_new} Gerät(e) ins „{MAINT_SHEET}“ übernommen"
                 + (f", {cleared} alte Zeile(n) geleert" if cleared else "") + ".\n"
                 + list_info)
+        selected = self.select_sheet_group(wb, MB_SELECT_SHEETS)
+        if selected:
+            text += f"\nAusgewählt: {len(selected)} Tabellenblätter (ab „{selected[0]}“)."
         self.message(text)
         progress.finish("Abgeschlossen", text)
         return self.focus_id()
+
+    def select_sheet_group(self, wb, names):
+        """Mehrere Tabellenblätter gemeinsam auswählen (Gruppe). Fehlende oder
+        ausgeblendete Blätter werden übersprungen. Liefert die ausgewählten Namen."""
+        available = []
+        for name in names:
+            try:
+                if wb.Worksheets(name).Visible == -1:     # nur sichtbare Blätter
+                    available.append(name)
+            except pywintypes.com_error:
+                continue
+        if not available:
+            return []
+        try:
+            if wb.Application.ActiveWorkbook is None or wb.Application.ActiveWorkbook.Name != wb.Name:
+                wb.Activate()
+            wb.Worksheets(tuple(available)).Select()
+        except pywintypes.com_error:
+            return []
+        self.sheet_var.set("")
+        return available
 
     @excel_action
     def close_floor(self):
