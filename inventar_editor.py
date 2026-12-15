@@ -6,6 +6,7 @@ selbst enthält dafür keinerlei Makros oder Add-ins.
 """
 
 import datetime
+import hashlib
 import json
 import math
 import os
@@ -564,6 +565,37 @@ def sheet_has_data(wb, sheet):
     value, text = rng.Value2, str(rng.Text or "").strip()
     # Excel liefert Zahlen als Kommazahl, Fehlerwerte (#NV, #WERT! …) als ganze Fehlernummer
     return isinstance(value, float) and not text.startswith("#")
+
+
+def check_download(path, expected_size, expected_sha256):
+    """Heruntergeladene .exe prüfen: Größe, Prüfsumme und Windows-Kennung.
+    Wirft RuntimeError, wenn die Datei unvollständig oder beschädigt ist."""
+    size = os.path.getsize(path)
+    if size < 1_000_000:
+        raise RuntimeError("Download unvollständig.")
+    if expected_size and size != int(expected_size):
+        raise RuntimeError(f"Download unvollständig ({size} von {expected_size} Bytes).")
+    with open(path, "rb") as f:
+        if f.read(2) != b"MZ":
+            raise RuntimeError("Die Datei ist keine gültige Windows-Programmdatei.")
+    if expected_sha256:
+        digest = hashlib.sha256()
+        with open(path, "rb") as f:
+            for block in iter(lambda: f.read(1 << 20), b""):
+                digest.update(block)
+        if digest.hexdigest().lower() != expected_sha256.lower():
+            raise RuntimeError("Die Prüfsumme stimmt nicht – die Datei ist beschädigt.")
+
+
+def cloud_folder_name(path):
+    """Name des Cloud-Dienstes, wenn der Pfad in einem Sync-Ordner liegt, sonst ''."""
+    low = str(path).lower().replace("/", "\\")
+    for key, name in (("\\dropbox", "Dropbox"), ("\\onedrive", "OneDrive"),
+                      ("\\google drive", "Google-Drive"), ("\\googledrive", "Google-Drive"),
+                      ("\\nextcloud", "Nextcloud"), ("\\icloud", "iCloud")):
+        if key in low:
+            return name
+    return ""
 
 
 def pdf_name(id_norm):
@@ -2776,6 +2808,8 @@ class App:
                 self.update_result = ("ok", {
                     "tag": data.get("tag_name", ""), "notes": data.get("body") or "",
                     "url": asset and asset.get("browser_download_url"),
+                    "size": asset and asset.get("size"),
+                    "sha256": ((asset or {}).get("digest") or "").removeprefix("sha256:") or None,
                     "page": data.get("html_url")})
             except urllib.error.HTTPError as e:
                 self.update_result = ("none", None) if e.code == 404 else ("error", str(e))
@@ -2823,6 +2857,11 @@ class App:
                   "Die Excel-Liste bleibt geöffnet.")
         if self.changed_cols():
             text += "\n\nAchtung: Nicht übernommene Änderungen im Programm gehen verloren."
+        cloud = cloud_folder_name(sys.executable)
+        if cloud and getattr(sys, "frozen", False):
+            text += (f"\n\nHinweis: Das Programm liegt in einem {cloud}-Ordner. Die "
+                     "Synchronisation kann die Datei beim Update beschädigen. Besser lokal "
+                     "ablegen, z.B. in C:\\InventarEditor.")
         if not msgbox.askyesno("Update verfügbar", text, parent=self.root):
             return
         if not getattr(sys, "frozen", False):
@@ -2832,7 +2871,9 @@ class App:
 
     def download_update(self, info):
         exe = sys.executable
-        new = exe + ".new"
+        # Download in den lokalen Temp-Ordner (nicht neben die .exe – dort könnte ein
+        # Cloud-Dienst die halbfertige Datei schon synchronisieren)
+        new = os.path.join(tempfile.gettempdir(), "InventarEditor.new")
         self.update_btn.configure(state="disabled", text="Lade …")
         self.download_result = None
 
@@ -2845,8 +2886,7 @@ class App:
                         if not chunk:
                             break
                         f.write(chunk)
-                if os.path.getsize(new) < 1_000_000:
-                    raise RuntimeError("Download unvollständig.")
+                check_download(new, info.get("size"), info.get("sha256"))
                 self.download_result = ("ok", None)
             except Exception as e:  # noqa: BLE001
                 try:
@@ -2864,8 +2904,8 @@ class App:
                 self.update_btn.configure(state="normal", text="Update!")
                 msgbox.showerror(
                     "Update", f"Update konnte nicht geladen werden:\n{err}\n\n"
-                    "Liegt das Programm in einem Ordner, in den du schreiben darfst "
-                    "(z.B. Dokumente oder Desktop)?", parent=self.root)
+                    "Die laufende Version bleibt unverändert. Bitte später erneut versuchen.",
+                    parent=self.root)
                 return
             self.restart_with(exe, new)
 
@@ -2875,20 +2915,33 @@ class App:
     def restart_with(self, exe, new):
         self.release_temp_mark()
         bat = os.path.join(tempfile.gettempdir(), "inventar_editor_update.bat")
+        bak = os.path.join(tempfile.gettempdir(), "InventarEditor.bak")
+        # Ablauf: alte .exe sichern, neue an ihre Stelle verschieben; klappt das nicht
+        # (z.B. Datei noch gesperrt), alte .exe zurückholen und es wiederholen
         script = (
             "@chcp 65001 >nul\r\n"
             "@echo off\r\n"
             f'set "EXE={exe}"\r\n'
             f'set "NEW={new}"\r\n'
+            f'set "BAK={bak}"\r\n'
             "set /a n=0\r\n"
             ":tausch\r\n"
+            'if exist "%BAK%" del /F /Q "%BAK%" >nul 2>&1\r\n'
+            'move /Y "%EXE%" "%BAK%" >nul 2>&1\r\n'
+            "if errorlevel 1 goto warten\r\n"
             'move /Y "%NEW%" "%EXE%" >nul 2>&1\r\n'
-            "if not errorlevel 1 goto start\r\n"
+            "if errorlevel 1 goto zurueck\r\n"
+            'del /F /Q "%BAK%" >nul 2>&1\r\n'
+            "goto start\r\n"
+            ":zurueck\r\n"
+            'move /Y "%BAK%" "%EXE%" >nul 2>&1\r\n'
+            ":warten\r\n"
             "set /a n+=1\r\n"
             "if %n% geq 40 goto start\r\n"
             "ping -n 2 127.0.0.1 >nul\r\n"
             "goto tausch\r\n"
             ":start\r\n"
+            'if not exist "%EXE%" if exist "%BAK%" move /Y "%BAK%" "%EXE%" >nul 2>&1\r\n'
             'start "" "%EXE%"\r\n'
             'del "%~f0"\r\n'
         )
