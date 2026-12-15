@@ -21,7 +21,7 @@ import tkinter as tk
 import tkinter.font as tkfont
 from tkinter import filedialog, messagebox, ttk
 
-from logo_data import ICON_PNG_B64, LOGO_PNG_B64, PRINT_PNG_B64, SAVE_PNG_B64
+from logo_data import FLAG_PNG_B64, ICON_PNG_B64, LOGO_PNG_B64, PRINT_PNG_B64, SAVE_PNG_B64
 from version import VERSION
 
 try:
@@ -1324,11 +1324,17 @@ class App:
         tk.Button(floor_btns, text="Etage abschließen", font=(FONT, 9, "bold"), relief="raised",
                   bd=1, padx=8, pady=1, cursor="hand2",
                   command=self.close_floor).pack(side="left")
-        mb = tk.Button(floor_btns, text="MB", font=(FONT, 9, "bold"), relief="raised", bd=1,
-                       padx=8, pady=1, cursor="hand2", command=self.defects_report)
-        mb.pack(side="left", padx=(6, 0))
+        # Zielflagge statt "MB": der Knopf endet rechts bündig mit dem Feld "Etage"
+        self.flag_icon = tk.PhotoImage(data=FLAG_PNG_B64)
+        self.mb_box = tk.Frame(floor_btns, width=40)
+        self.mb_box.pack_propagate(False)
+        self.mb_box.pack(side="left", padx=(6, 0), fill="y")
+        mb = tk.Button(self.mb_box, image=self.flag_icon, relief="raised", bd=1, pady=1,
+                       cursor="hand2", command=self.defects_report)
+        mb.pack(fill="both", expand=True)
         Tooltip(mb, f"Geräte mit Mängeln (aktuelles Prüfdatum, R ausgefüllt) "
                     f"ins „{MAINT_SHEET}“ übernehmen")
+        self.floor_btns = floor_btns
 
         # Knopfgruppe direkt rechts neben dem Nummernfeld (gleiche Zeile wie id_box)
         actions = tk.Frame(id_box)
@@ -1512,9 +1518,22 @@ class App:
         self._layout_job = None
         self.relayout(self.root.winfo_width() - 16)
 
+    def align_flag_button(self):
+        """Flaggen-Knopf: rechte Kante bündig mit dem Eingabefeld „Etage“."""
+        try:
+            self.root.update_idletasks()
+            right = self.floor_entry.winfo_rootx() + self.floor_entry.winfo_width()
+            left = self.mb_box.winfo_rootx()
+            width = max(30, right - left)
+            if int(self.mb_box.cget("width")) != width:
+                self.mb_box.configure(width=width)
+        except tk.TclError:
+            pass
+
     def relayout(self, width, fit=True):
         width = max(width, 300)
         self.root.update_idletasks()
+        self.align_flag_button()
         flow_place(self.rail, self.rail_widgets, width, gap_x=6)
         shown = [self.field_frames[c] for c in SELECTABLE if self.show_vars[c].get()]
         flow_place(self.fields, shown, width, gap_x=6)
